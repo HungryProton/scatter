@@ -12,5 +12,5 @@ rim = 0.3
 
 [node name="gobot" instance=ExtResource("1_gfyx7")]
 
-[node name="Sphere001" parent="." index="0"]
+[node name="Sphere_001" parent="." index="0"]
 surface_material_override/0 = SubResource("StandardMaterial3D_rhuea")
