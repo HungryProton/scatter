@@ -168,6 +168,8 @@ var build_version := 0
 # Internal variables
 var _thread: Thread
 var _rebuild_queued := false
+var _full_rebuild_pending := false
+var _build_id := 0
 var _dependency_parent
 var _physics_helper: ProtonScatterPhysicsHelper
 var _body_rid: RID
@@ -335,11 +337,36 @@ func full_rebuild():
 	_rebuild_queued = false
 
 	if is_thread_running():
-		await _thread.wait_to_finish()
-		_thread = null
+		# Another full_rebuild call is already waiting for the thread to stop,
+		# it will pick up the latest changes when it resumes.
+		if _full_rebuild_pending:
+			return
+
+		# Cancel the build in progress and wait for it WITHOUT blocking the
+		# main thread. The build thread may be waiting on the main thread
+		# itself (physics queries), blocking here would freeze everything.
+		_full_rebuild_pending = true
+		modifier_stack.stop_update()
+		await _wait_for_thread()
+		_full_rebuild_pending = false
+		_rebuild_queued = false
+
+		if not is_inside_tree():
+			return
 
 	clear_output()
 	_rebuild(true)
+
+
+# Waits for the build thread to complete without blocking the main thread.
+func _wait_for_thread() -> void:
+	while _thread != null and _thread.is_alive() and is_inside_tree():
+		await get_tree().process_frame
+
+	if _thread != null and _thread.is_started():
+		_thread.wait_to_finish()
+
+	_thread = null
 
 
 # A wrapper around the _rebuild function. Ensure it's not called more than once
@@ -388,25 +415,29 @@ func _rebuild(force_discover) -> void:
 	if keep_static_colliders:
 		_clear_collision_data()
 
+	_build_id += 1
+
 	if dbg_disable_thread:
-		modifier_stack.start_update(self, domain)
+		modifier_stack.start_update(self, domain, _build_id)
 		return
 
 	if is_thread_running():
-		await _thread.wait_to_finish()
+		await _wait_for_thread()
+		if not is_inside_tree():
+			return
 
 	_thread = Thread.new()
-	_thread.start(_rebuild_threaded, Thread.PRIORITY_NORMAL)
+	_thread.start(_rebuild_threaded.bind(_build_id), Thread.PRIORITY_NORMAL)
 
 
-func _rebuild_threaded() -> void:
+func _rebuild_threaded(build_id: int) -> void:
 	# Disable thread safety, but only after 4.1 beta 3
 	if _thread.has_method("set_thread_safety_checks_enabled"):
 		# Calls static method on instance, otherwise it crashes in 4.0.x
 		@warning_ignore("static_called_on_instance")
 		_thread.set_thread_safety_checks_enabled(false)
 
-	modifier_stack.start_update(self, domain.get_copy())
+	modifier_stack.start_update(self, domain.get_copy(), build_id)
 
 
 func _discover_items() -> void:
@@ -587,6 +618,7 @@ func _update_particles_system() -> void:
 		for i in count:
 			if (offset + i) >= transforms_count:
 				particles.amount = i - 1
+				static_body.queue_free()
 				return
 
 			t = item.process_transform(transforms.list[offset + i])
@@ -598,6 +630,7 @@ func _update_particles_system() -> void:
 				GPUParticles3D.EMIT_FLAG_POSITION | GPUParticles3D.EMIT_FLAG_ROTATION_SCALE)
 			_create_collision(static_body, t)
 
+		static_body.queue_free()
 		offset += count
 
 
@@ -734,8 +767,13 @@ func _on_child_exiting_tree(node: Node) -> void:
 
 # Called when the modifier stack is done generating the full transform list
 func _on_transforms_ready(new_transforms: ProtonScatterTransformList) -> void:
+	
+	if new_transforms and new_transforms.has_meta(&"build_id"):
+		if new_transforms.get_meta(&"build_id") != _build_id:
+			return
+
 	if is_thread_running():
-		await _thread.wait_to_finish()
+		_thread.wait_to_finish()
 		_thread = null
 
 	_clear_collision_data()

@@ -16,18 +16,31 @@ const TransformList := preload("../common/transform_list.gd")
 var just_created := false
 var parent: ProtonScatter
 
+var _interrupted := false
 
-func start_update(scatter_node: ProtonScatter, domain):
+
+func start_update(scatter_node: ProtonScatter, domain, build_id := -1):
 	var transforms = TransformList.new()
+	_interrupted = false
 
 	for modifier in stack:
+		if _interrupted:
+			break
 		await modifier.process_transforms(transforms, domain, scatter_node.global_seed)
+
+	# The update was cancelled, the result is incomplete and must not be used.
+	if _interrupted:
+		return transforms
+
+	if build_id >= 0:
+		transforms.set_meta(&"build_id", build_id)
 
 	transforms_ready.emit(transforms)
 	return transforms
 
 
 func stop_update() -> void:
+	_interrupted = true
 	for modifier in stack:
 		modifier.interrupt()
 
