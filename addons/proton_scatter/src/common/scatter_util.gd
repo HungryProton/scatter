@@ -209,6 +209,9 @@ static func get_or_create_particles(item: ProtonScatterItem) -> GPUParticles3D:
 	# Kill previous particles or new ones will not spawn.
 	particles.restart()
 
+	# The merged mesh instance is a temporary orphan node, free it to avoid leaks.
+	mesh_instance.queue_free()
+
 	return particles
 
 
