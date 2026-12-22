@@ -114,16 +114,18 @@ func _notification(what: int) -> void:
 
 
 func clear_cache() -> void:
-	_scatter_nodes.clear()
-	_local_cache.clear()
+	if cache_file.is_empty():
+		printerr("Cache file path is empty.")
+		return
 
-	if dbg_disable_thread:
-		save_cache()
-	else:
-		if !_save_thread.is_alive():
-			if _save_thread.is_started():
-				_save_thread.wait_to_finish()
-			_save_thread.start(save_cache)
+	_scatter_nodes.clear()
+
+	if not _local_cache:
+		_local_cache = ProtonScatterCacheResource.new()
+
+	_local_cache.clear()
+	_local_cache_changed = false
+	_request_save()
 
 
 func update_cache() -> void:
@@ -137,7 +139,10 @@ func update_cache() -> void:
 	if not _local_cache:
 		_local_cache = ProtonScatterCacheResource.new()
 
-	for s: ProtonScatter in _scatter_nodes:
+	for s in _scatter_nodes.keys():
+		if not is_instance_valid(s):
+			continue
+
 		# Ignore this node if its cache is already up to date
 		var cached_version: int = _scatter_nodes[s]
 		if s.build_version == cached_version:
@@ -148,7 +153,7 @@ func update_cache() -> void:
 			s.rebuild.call_deferred()
 			await s.build_completed
 
-		if not s.transforms:
+		if not is_instance_valid(s) or not s.transforms:
 			continue # Move on to the next if still no results.
 
 		# Store the transforms in the cache.
@@ -160,14 +165,7 @@ func update_cache() -> void:
 	if not _local_cache_changed:
 		return
 
-	if dbg_disable_thread:
-		save_cache()
-	else:
-		if !_save_thread.is_alive():
-			if _save_thread.is_started():
-				_save_thread.wait_to_finish()
-			_save_thread.start(save_cache)
-
+	_request_save()
 	_local_cache_changed = false
 
 
@@ -235,16 +233,22 @@ func _discover_scatter_nodes(node: Node) -> void:
 		_discover_scatter_nodes(c)
 
 
+# Forget the Scatter nodes that no longer exist, and remove their transforms
+# from the cache.
 func _purge_outdated_nodes() -> void:
-	var nodes_to_remove: Array[ProtonScatter] = []
-	for node: ProtonScatter in _scatter_nodes:
-		if not is_instance_valid(node):
-			nodes_to_remove.push_back(node)
-			_local_cache.erase(_scene_root.get_path_to(node))
-			_local_cache_changed = true
+	for node in _scatter_nodes.keys():
+		if not is_instance_valid(node) or not _scene_root.is_ancestor_of(node):
+			_scatter_nodes.erase(node)
 
-	for node: ProtonScatter in nodes_to_remove:
-		_scatter_nodes.erase(node)
+	if not _local_cache:
+		return
+
+	# A freed node can't tell where it used to be, so look at it from the other
+	# side: drop every cached path that no longer leads to a Scatter node.
+	for path: String in _local_cache.data.keys():
+		if not _scene_root.get_node_or_null(path) is ProtonScatter:
+			_local_cache.erase(path)
+			_local_cache_changed = true
 
 
 func _ensure_cache_folder_exists() -> void:
@@ -266,8 +270,26 @@ func _load_cache_threaded() -> void:
 	_local_cache = ResourceLoader.load_threaded_get(cache_file)
 
 
-func save_cache() -> void:
-	var err: Error = ResourceSaver.save(_local_cache, cache_file)
+# Saves the cache on disk, in a thread unless dbg_disable_thread is on.
+func _request_save() -> void:
+	if dbg_disable_thread:
+		save_cache()
+		return
+
+	# Wait for the previous save instead of skipping this one, otherwise the
+	# file on disk ends up older than the cache in memory.
+	if _save_thread.is_started():
+		_save_thread.wait_to_finish()
+
+	# Save a copy, the cache can be modified again while the thread is running.
+	_save_thread.start(save_cache.bind(_local_cache.duplicate(true)))
+
+
+func save_cache(resource: ProtonScatterCacheResource = null) -> void:
+	if not resource:
+		resource = _local_cache
+
+	var err: Error = ResourceSaver.save(resource, cache_file)
 	if err != OK:
 		printerr("ProtonScatter error: Failed to save the cache file. Code: ", err)
 
