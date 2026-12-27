@@ -20,7 +20,9 @@ const DocumentationInfo = preload("../documentation/documentation_info.gd")
 @export var enabled := true
 @export var override_global_seed := false
 @export var custom_seed := 0
-@export var restrict_height := false # Tells the modifier whether to constrain transforms to the local XY plane or not
+# A non-constant initializer prevents Godot from omitting a false value when
+# a derived modifier sets restrict_height to true in its constructor.
+@export var restrict_height: bool = _get_default_restrict_height() # Tells the modifier whether to constrain transforms to the local XY plane or not
 @export var reference_frame := 0
 
 var display_name: String = "Base Modifier Name"
@@ -39,6 +41,10 @@ var use_edge_data := false
 var deprecated := false
 var deprecation_message: String
 var interrupt_update: bool = false
+
+
+func _get_default_restrict_height() -> bool:
+	return false
 
 
 func get_warning() -> String:
